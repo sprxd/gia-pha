@@ -1,39 +1,3 @@
-# Gia Phả Dòng Tộc — bản chia sẻ miễn phí
-
-Ứng dụng web quản lý và tra cứu gia phả dạng cây cho một dòng họ: xem cây
-theo đời, tìm người không dấu, tra xưng hô, đề xuất sửa thông tin có phê
-duyệt, nhật ký sửa kể cả Admin, kiểm tra dữ liệu tự động, xác nhận thông
-tin theo chi, nhắc ngày giỗ và in phả đồ khổ lớn 120×240 cm (hai lựa chọn
-"Xuất bản in gia phả" hàng ngang và "Xuất phả đồ trực quan" theo cành).
-
-Bản này chỉ kèm dữ liệu giả họ "Mẫu" (44 người, 9 đời) để xem thử, có
-đủ các ca thường gặp: nhiều vợ, con nuôi, con nối theo mẹ, liệt sỹ, chưa
-rõ còn sống hay đã mất, người ngoài họ lấy vào và nhánh đứt. Không giới
-hạn số đời trên cây web. Lưu ý: bản in khổ 120×240 được thiết kế cho
-khoảng 9 đời; họ nhiều đời hơn app sẽ báo không vừa khổ thay vì in chữ
-quá nhỏ.
-
-## Ảnh chụp màn hình (dữ liệu giả họ Mẫu)
-
-Cây gia phả mở hết 9 đời:
-
-![Cây gia phả họ Mẫu](docs/cay-gia-pha-mau.png)
-
-Chi tiết một người (ca nhiều vợ):
-
-![Chi tiết người họ Mẫu](docs/chi-tiet-nguoi-mau.png)
-
-Bản in gia phả hàng ngang khổ 120×240 cm (họ Mẫu ít người nên cây nằm
-giữa khổ; họ đông người cây sẽ trải rộng hơn):
-
-![Bản in gia phả họ Mẫu](docs/ban-in-gia-pha-mau.png)
-
-## Cần chuẩn bị
-
-- Tài khoản [Supabase](https://supabase.com) (gói Free đủ dùng cho một họ).
-- Tài khoản [Vercel](https://vercel.com) để triển khai web (gói Free).
-- [Node.js](https://nodejs.org) 18 trở lên nếu chạy thử trên máy.
-
 ## Cài đặt từng bước
 
 ### 1. Lấy mã nguồn
@@ -142,23 +106,7 @@ kinh doanh, bán lại hay thu phí dịch vụ trên bản này.
 
 Bản quyền © 2026 NGUYỄN VĂN HÁN - GIA TỘC HỌ NGUYỄN - Ô CÁCH
 
-## Ủng hộ dự án
 
-App này miễn phí và sẽ luôn miễn phí cho mọi dòng họ. Tác giả là một người đi làm bình thường, dành nhiều tối và cuối tuần để làm ra nó, tác giả chỉ mong con cháu đời sau giữ được cội nguồn.
-
-Tác giả biết ai cũng có lúc khó khăn, chính tác giả cũng vậy. Nhưng tác giả tin cho đi rồi sẽ nhận lại, và gia phả là thứ dòng họ nào cũng nên có.
-
-Nếu app giúp dòng họ anh chị đỡ được công sức, anh chị có thể mời tác giả một ly cà phê. Khoản nào, dù nhỏ, cũng là động lực để tác giả tiếp tục sửa lỗi, thêm tính năng và hỗ trợ các dòng họ khác.
-
-<img src="docs/qr-ung-ho.jpg" alt="Mã QR ủng hộ dự án" width="240">
-
-Vietcombank – 9973987261 – NGUYEN VAN HAN
-
-Không ủng hộ cũng không sao cả. Anh chị dùng app, giới thiệu cho dòng họ khác và báo lỗi giúp tác giả, như vậy là quý lắm rồi. Tác giả xin cảm ơn anh chị.
-
-## Hướng dẫn cài đặt giúp – gói 699k
-
-Không rành công nghệ mà muốn có người hướng dẫn cài đặt giúp và hướng dẫn
 trưởng họ sử dụng? Gói hướng dẫn cài đặt giúp: 699.000đ (chỉ gồm cài đặt;
 nhập liệu phả giấy tính riêng theo số người). Đăng ký tại form [Đăng ký cài đặt Gia phả dòng họ](https://forms.gle/jDpmctYAKMNSrrJ28).
 
