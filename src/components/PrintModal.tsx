@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X, Printer, Download, Search, BookOpen, Image as ImageIcon } from 'lucide-react';
+import { X, Printer, Download, Search, BookOpen, Image as ImageIcon, EyeOff, ChevronDown } from 'lucide-react';
 import type { AppSettings, Member } from '../types/genealogy';
 import { checkStatsConsistency, computeDataStats } from '../utils/dataRules.mjs';
 import { supabase } from '../lib/supabase';
 import { FinalExportSection, type FinalExportReason } from './FinalExportSection';
 import { isMobileOrIOS, MOBILE_EXPORT_WARNING } from '../utils/device';
 import {
+  canvasToJpegBlob,
   countScopeMembers,
-  downloadCanvasPng,
+  downloadBlob,
+  PRINT_EXPORT_FALLBACK_WIDTH,
+  PRINT_EXPORT_WIDTH,
   filterMembersForScope,
   findNameMatches,
   hardPrintPlanInfo,
@@ -18,6 +21,7 @@ import {
   type PrintScope,
   type PrintScopeKind,
 } from '../utils/printExport';
+import { hiddenPrintRows } from '../utils/printVisibility';
 
 interface Props {
   open: boolean;
@@ -31,6 +35,7 @@ interface Props {
   editorName?: string;
   onEditorNameChange?: (name: string) => void;
   onLogFinalExport?: (reasons: FinalExportReason[], fileName: string) => Promise<void>;
+  onOpenMember?: (member: Member) => void;
 }
 
 interface PrintEdition {
@@ -50,13 +55,13 @@ const PRINT_CHOICES: { id: PrintChoice; title: string; desc: string; fileName: s
     id: 'hard',
     title: 'Xuất bản in gia phả',
     desc: 'Hàng ngang mỗi đời một hàng, line đỏ/xanh không chồng — in cứng treo nhà thờ họ, khổ 120×240',
-    fileName: 'ban-in-gia-pha-120x240.png',
+    fileName: 'ban-in-gia-pha-120x240.jpg',
   },
   {
     id: 'poster',
     title: 'Xuất phả đồ trực quan',
     desc: 'Xếp theo cành, cha nằm giữa trên các con — xem trực quan, khổ 120×240',
-    fileName: 'pha-do-truc-quan-120x240.png',
+    fileName: 'pha-do-truc-quan-120x240.jpg',
   },
 ];
 
@@ -70,7 +75,11 @@ function formatEditionDate(iso: string): string {
   ).padStart(2, '0')}`;
 }
 
-export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdmin, editorName = '', onEditorNameChange, onLogFinalExport }: Props) {
+function formatMb(bytes: number): string {
+  return `${(bytes / 1048576).toFixed(1).replace('.', ',')}MB`;
+}
+
+export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdmin, editorName = '', onEditorNameChange, onLogFinalExport, onOpenMember }: Props) {
   const [scopeKind] = useState<PrintScopeKind>('poster');
   const [printChoice, setPrintChoice] = useState<PrintChoice>('hard');
   const [branchRootId, setBranchRootId] = useState<string>('');
@@ -91,6 +100,7 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
   const [editionsNote, setEditionsNote] = useState('');
   const [tabooQuery, setTabooQuery] = useState('');
   const [tabooSearched, setTabooSearched] = useState('');
+  const [hiddenListOpen, setHiddenListOpen] = useState(false);
   const previewRef = useRef<HTMLCanvasElement>(null);
   const renderToken = useRef(0);
 
@@ -189,16 +199,35 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
     };
   }, [open, scope, scopeKind, branchRootId, members, avatarUrls, calligraphyLeft, calligraphyRight, printChoice]);
 
+
+  // Anh Hán 16/12/2026: điện thoại và máy tính đều xuất khổ đầy đủ
+  // 9600×4800, JPEG 0,98 (~10MB) cho nét. Máy yếu vẽ/nén lỗi ở khổ đầy
+  // đủ thì tự thử lại 7200×3600 (vẫn nét hơn hẳn bản 4800 cũ).
+  const renderAndEncode = async (
+    render: typeof renderPosterCanvas,
+    scopeMembers: Member[],
+  ) => {
+    let lastErr: unknown;
+    for (const targetWidth of [PRINT_EXPORT_WIDTH, PRINT_EXPORT_FALLBACK_WIDTH]) {
+      try {
+        const r = await render(scopeMembers, {
+          targetWidth,
+          calligraphyLeft,
+          calligraphyRight,
+          ten_ho: settings?.ten_ho,
+          cau_doi_trai: settings?.cau_doi_trai,
+          cau_doi_phai: settings?.cau_doi_phai,
+        });
+        const blob = await canvasToJpegBlob(r.canvas);
+        return { blob, label: r.label, width: r.canvas.width, height: r.canvas.height };
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('Không vẽ được ảnh in.');
+  };
+
   const handleDownload = async () => {
-    // Lệnh 011 bước 2: canvas 9600×4800 điện thoại không tạo được.
-    if (window.innerWidth < 768) {
-      setDownloadMsg(`${choiceInfo.title}: Hãy xuất bản in trên máy tính (ảnh khổ lớn 9600×4800px). Điện thoại chỉ xem trước được.`);
-      return;
-    }
-    // Lệnh 021: máy tính bảng / iOS màn rộng vẫn cho tải nhưng phải xác nhận đã đọc cảnh báo.
-    if (onMobile && !window.confirm(`${MOBILE_EXPORT_WARNING}\n\nVẫn tải ảnh trên thiết bị này?`)) {
-      return;
-    }
     setDownloading(true);
     setDownloadMsg('');
     try {
@@ -216,19 +245,13 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
         );
         return;
       }
-      const res = await (printChoice === 'hard' ? renderHardPrintCanvas : renderPosterCanvas)(
+      const enc = await renderAndEncode(
+        printChoice === 'hard' ? renderHardPrintCanvas : renderPosterCanvas,
         scopeMembers,
-        { calligraphyLeft, calligraphyRight , ten_ho: settings?.ten_ho, cau_doi_trai: settings?.cau_doi_trai, cau_doi_phai: settings?.cau_doi_phai },
-      ).then((r) => ({
-        canvas: r.canvas,
-        fileName: choiceInfo.fileName,
-        label: r.label,
-        width: r.canvas.width,
-        height: r.canvas.height,
-        peopleCount: scopeMembers.length,
-      }));
-      downloadCanvasPng(res.canvas, res.fileName);
-      setDownloadMsg(`Đã tải ảnh ${res.fileName} (${res.width}×${res.height}px, ${res.peopleCount} người).`);
+      );
+      const res = { ...enc, fileName: choiceInfo.fileName, peopleCount: scopeMembers.length };
+      downloadBlob(res.blob, res.fileName);
+      setDownloadMsg(`Đã tải ảnh ${res.fileName} (${res.width}×${res.height}px, ${formatMb(res.blob.size)}, ${res.peopleCount} người).`);
       if (supabase) {
         const { error } = await supabase.from('print_editions').insert({
           scope_kind: scope.kind,
@@ -254,12 +277,9 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
   };
 
 
-  // Mục 4: xuất bản cuối = PNG đủ đời qua cổng xác nhận (lý do từng
+  // Mục 4: xuất bản cuối = JPEG đủ đời qua cổng xác nhận (lý do từng
   // người chưa xác nhận ghi vào nhật ký + exports trước khi tải ảnh).
   const handleFinalExport = async (reasons: FinalExportReason[]) => {
-    if (onMobile && !window.confirm(`${MOBILE_EXPORT_WARNING}\n\nVẫn xuất bản cuối trên thiết bị này?`)) {
-      throw new Error('Đã dừng xuất: hãy mở app trên máy tính để xuất bản cuối.');
-    }
     const finalScope: PrintScope = { kind: 'all' };
     const scopeMembers = filterMembersForScope(members, finalScope);
     const scopeStats = computeDataStats(scopeMembers);
@@ -271,24 +291,15 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
     if (r8Issues.length > 0) {
       throw new Error(`Chặn in (R8): ${r8Issues.map((i) => i.message).join(' ')}`);
     }
-    const res = await renderPosterCanvas(scopeMembers, {
-      calligraphyLeft,
-      calligraphyRight,
-    }).then((r) => ({
-      canvas: r.canvas,
-      fileName: 'pha-do-truc-quan-120x240.png',
-      label: r.label,
-      width: r.canvas.width,
-      height: r.canvas.height,
-      peopleCount: scopeMembers.length,
-    }));
+    const enc = await renderAndEncode(renderPosterCanvas, scopeMembers);
+    const res = { ...enc, peopleCount: scopeMembers.length };
     const d = new Date();
     const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-    const fileName = `gia-pha-mau-ban-cuoi-${ymd}.png`;
+    const fileName = `gia-pha-mau-ban-cuoi-${ymd}.jpg`;
     if (onLogFinalExport) await onLogFinalExport(reasons, fileName);
-    downloadCanvasPng(res.canvas, fileName);
+    downloadBlob(res.blob, fileName);
     setDownloadMsg(
-      `Đã tải bản cuối ${fileName} (${res.width}×${res.height}px, ${res.peopleCount} người).`,
+      `Đã tải bản cuối ${fileName} (${res.width}×${res.height}px, ${formatMb(res.blob.size)}, ${res.peopleCount} người).`,
     );
     if (supabase) {
       const { error } = await supabase.from('print_editions').insert({
@@ -301,6 +312,7 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
     }
   };
 
+  const hiddenRows = useMemo(() => hiddenPrintRows(members), [members]);
   const tabooResults = useMemo(
     () => (tabooSearched ? findNameMatches(members, tabooSearched) : []),
     [tabooSearched, members],
@@ -335,7 +347,7 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
           {/* B1 — Chọn phạm vi + xem trước + tải ảnh */}
           <section>
             <h3 className="font-bold text-stone-800 mb-2 flex items-center gap-2">
-              <ImageIcon className="w-4 h-4 text-red-800" /> 1. Xuất ảnh PNG khổ 120×240
+              <ImageIcon className="w-4 h-4 text-red-800" /> 1. Xuất ảnh JPEG khổ 120×240 nét cao (~10MB)
             </h3>
             <p className="text-sm text-stone-600 mb-3">
               Ảnh khổ 120×240 đủ đời, nền rồng + chiếu thư, chồng đỏ, vợ đen,
@@ -378,7 +390,13 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
                 </div>
               )}
               {previewState.kind === 'error' && (
-                <div className="p-8 text-center text-sm text-red-700">{previewState.message}</div>
+                <div className="p-6 text-center">
+                  {/* 028: ô này là chỗ xem trước; cây không vừa khổ thì không vẽ được ảnh */}
+                  <div className="text-sm font-semibold text-red-800">
+                    Chưa xem trước được: {previewState.message.includes('không vừa') ? 'cây chưa vừa khổ 120×240.' : 'vẽ ảnh bị lỗi.'}
+                  </div>
+                  <div className="text-xs text-red-700 mt-2">{previewState.message}</div>
+                </div>
               )}
               <canvas
                 ref={previewRef}
@@ -398,7 +416,7 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
               className="mt-3 px-4 py-2 rounded-xl bg-red-800 hover:bg-red-900 disabled:opacity-50 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
             >
               <Download className="w-4 h-4" />
-              {downloading ? 'Đang vẽ ảnh…' : `Tải ảnh PNG — ${choiceInfo.fileName}`}
+              {downloading ? 'Đang vẽ ảnh…' : `Tải ảnh JPEG — ${choiceInfo.fileName}`}
             </button>
             {downloadMsg && (
               <div className="text-sm text-stone-700 mt-2">{downloadMsg}</div>
@@ -407,10 +425,59 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
 
 
 
+
+          {/* Danh sách ẩn trong file in (anh Hán 21:58 16/12/2026) */}
+          <section className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3">
+            <button
+              type="button"
+              onClick={() => setHiddenListOpen((v) => !v)}
+              aria-expanded={hiddenListOpen}
+              className="flex min-h-11 w-full items-center justify-between gap-3 text-left cursor-pointer"
+            >
+              <span className="flex items-center gap-2 font-bold text-stone-800">
+                <EyeOff className="w-4 h-4 text-red-800" />
+                Danh sách ẩn trên phả đồ và file in ({hiddenRows.length} người)
+              </span>
+              <ChevronDown className={`w-5 h-5 shrink-0 text-stone-600 transition ${hiddenListOpen ? 'rotate-180' : ''}`} />
+            </button>
+            {hiddenListOpen && (
+              <div className="mt-2">
+                <p className="text-sm text-stone-600 mb-2">
+                  Nhóm vợ/con gái đã lấy chồng nơi khác hoặc bỏ nhà, bỏ chồng đi; không hiện
+                  trên phả đồ online và file in, chỉ còn trong chi tiết quan hệ của chồng,
+                  con, cháu. Bấm tên để mở hồ sơ và tích lại nếu cần.
+                </p>
+                {hiddenRows.length === 0 ? (
+                  <div className="text-sm text-stone-500">Chưa có ai ẩn trên phả đồ và file in.</div>
+                ) : (
+                  <ul className="space-y-2">
+                    {hiddenRows.map(({ member, relation, birthYear, deathYear, deathAnniversary }) => (
+                      <li key={member.id} className="rounded-xl bg-white border border-amber-100 px-3 py-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenMember?.(member)}
+                          className="min-h-11 w-full text-left cursor-pointer"
+                        >
+                          <span className="block font-bold text-red-900 break-words">{member.ho_ten}</span>
+                          <span className="block text-sm text-stone-600">
+                            Đời {member.doi}{relation ? ` • ${relation}` : ''}
+                          </span>
+                          <span className="block text-sm text-stone-600">
+                            Năm sinh: {birthYear || '—'} • Năm mất: {deathYear || '—'} • Ngày giỗ: {deathAnniversary ? `${deathAnniversary} ÂL` : '—'}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </section>
+
           {isAdmin && onEditorNameChange && (
             <FinalExportSection
               members={members}
-              buttonLabel="Xuất bản cuối (PNG đủ đời)"
+              buttonLabel="Xuất bản cuối (JPEG đủ đời)"
               editorName={editorName}
               onEditorNameChange={onEditorNameChange}
               onProceed={handleFinalExport}
@@ -420,7 +487,7 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
           {/* B2 — Lịch sử ấn bản */}
           <section>
             <h3 className="font-bold text-stone-800 mb-2 flex items-center gap-2">
-              <BookOpen className="w-4 h-4 text-red-800" /> 2. Lịch sử ấn bản (chu kỳ 5–10 năm)
+              <BookOpen className="w-4 h-4 text-red-800" /> 3. Lịch sử ấn bản (chu kỳ 5–10 năm)
             </h3>
             <p className="text-sm text-stone-600 mb-2">
               Mỗi lần tải ảnh sẽ lưu 1 ấn bản (ngày in + phạm vi + số người) để lần in sau
@@ -458,7 +525,7 @@ export function PrintModal({ open, onClose, members, settings, avatarUrls, isAdm
           {/* B3 — Tra cứu phạm húy */}
           <section>
             <h3 className="font-bold text-stone-800 mb-2 flex items-center gap-2">
-              <Search className="w-4 h-4 text-red-800" /> 3. Tra cứu phạm húy (đặt tên cho con)
+              <Search className="w-4 h-4 text-red-800" /> 4. Tra cứu phạm húy (đặt tên cho con)
             </h3>
             <p className="text-sm text-stone-600 mb-2">
               Nhập tên định đặt cho con — app kiểm tra tên gọi có trùng với bề trên nào

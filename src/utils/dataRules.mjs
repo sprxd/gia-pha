@@ -142,16 +142,29 @@ export function checkDataRules(members, opts = {}) {
     const doi = num(m.doi);
 
     // --- R2 + R3: quan hệ bố/chồng/mẹ ---
-    if (m.vai_tro === 'vo_dau') {
-      if (!m.id_chong) {
-        push('R2', m, 'Vợ/con dâu chưa gắn id_chong.');
+    if (m.vai_tro === 'chong_re') {
+      const wife = byId.get(String(m.id_vo ?? ''));
+      if (!m.id_vo || !wife) push('R2', m, 'Con rể thiếu hoặc sai id_vo (mã vợ).');
+      else if (wife.vai_tro !== 'con_gai') push('R2', m, `Vợ ${wife.ho_ten} (${wife.id}) không phải con_gai.`);
+      else if (num(wife.doi) !== doi) push('R3', m, `Đời con rể (${doi}) lệch đời vợ ${wife.ho_ten} (${num(wife.doi)}).`);
+    } else if (m.vai_tro === 'vo_dau') {
+      if (!m.id_chong && m.id_bo) {
+        // Con dâu chưa rõ chồng (chốt 13/12): nối theo id_bo đời trước, hợp lệ.
+        const father = byId.get(m.id_bo);
+        if (!father) push('R2', m, 'Người thân đã nối không tồn tại.');
+        else if (father.vai_tro === 'vo_dau')
+          push('R2', m, `Bố ${father.ho_ten} (${father.id}) là vo_dau, sai vai trò.`);
+        else if (num(father.doi) !== doi - 1)
+          push('R3', m, `Đời con dâu (${doi}) ≠ đời bố ${father.ho_ten} + 1 (chuẩn Đời ${num(father.doi) + 1}).`);
+      } else if (!m.id_chong) {
+        push('R2', m, 'Vợ/con dâu chưa nối chồng (và chưa nối bố/mẹ để nối nhánh riêng).');
       } else {
         const husband = byId.get(m.id_chong);
         if (!husband) push('R2', m, 'Người thân đã nối không tồn tại.');
-        else if (husband.vai_tro !== 'xuat_dinh' && !(husband.vai_tro === 'con_gai' && m.gioi_tinh === 'Nam'))
-          push('R2', m, `Người phối ngẫu ${husband.ho_ten} (${husband.id}) không đúng vai trò.`);
+        else if (husband.vai_tro !== 'xuat_dinh')
+          push('R2', m, `Chồng ${husband.ho_ten} (${husband.id}) không phải xuat_dinh.`);
         else if (num(husband.doi) !== doi)
-          push('R3', m, `Đời phối ngẫu (${doi}) lệch đời ${husband.ho_ten} (${num(husband.doi)}).`);
+          push('R3', m, `Đời vợ (${doi}) lệch đời chồng ${husband.ho_ten} (${num(husband.doi)}).`);
         // R9: ghi chú "vợ của X" phải khớp tên chồng theo id_chong
         // (so không phân biệt hoa/thường; đuôi năm sinh chồng được giữ).
         if (husband) {

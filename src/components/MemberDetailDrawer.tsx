@@ -2,14 +2,17 @@ import { useState } from 'react';
 import { X, Users, Calendar, MapPin, Phone, ShieldCheck, Cake, Heart, Info, AlertTriangle, Clock, GitBranch, Pencil, UserPlus, HeartHandshake } from 'lucide-react';
 import type { Member, MemberChange, MemberMedia, MemberStory, PendingRequest, UserRole } from '../types/genealogy';
 import { MemberMediaSections } from './MemberMediaSections';
-import { VAI_TRO_LABELS, TRANG_THAI_LABELS, XAC_NHAN_LABELS } from '../types/genealogy';
+import { MoPhanSection } from './MoPhanSection';
+import { HelpButton } from './HuongDan';
+import { VAI_TRO_LABELS, TRANG_THAI_LABELS, XAC_NHAN_LABELS, showsHusbandInfo, showsContactInfo } from '../types/genealogy';
 import { confirmerLabel, untickNote } from '../utils/confirmation';
 import { canRemindGio } from '../utils/gioReminder';
 import { confirmationStatusBadgeClass } from './ConfirmationPage';
-import { computeEldestSonIds, getFamilyRelations, getPersonSymbols } from '../utils/genealogyRules';
+import { chiNam, computeEldestSonIds, getFamilyRelations, getPersonSymbols } from '../utils/genealogyRules';
 import { SymbolBadges } from './SymbolBadges';
 import { MemberHistorySection } from './ChangeHistory';
 import type { MemberChangesResult } from '../hooks/useGenealogyStore';
+import { moveWifeInOrder } from '../utils/wifeOrder';
 
 interface Props {
   member: Member | null;
@@ -27,6 +30,10 @@ interface Props {
   onAddPhotos?: (memberId: string, files: File[], caption: string) => Promise<void>;
   onUpdateCaption?: (mediaId: string, caption: string) => Promise<void>;
   onDeleteMedia?: (item: MemberMedia) => Promise<void>;
+  /** Lệnh 031: nút xóa góc ảnh mộ / ảnh đại diện. */
+  onXoaAnh?: (item: MemberMedia) => Promise<void>;
+  /** Lệnh 013/024: thêm ảnh mộ (2 ô: Ảnh mộ, Ảnh bia mộ; Admin + Thành viên). */
+  onAddGravePhoto?: (memberId: string, file: File, caption: string, replace?: MemberMedia) => Promise<void>;
   onSaveStory?: (params: {
     id?: string;
     memberId: string;
@@ -59,6 +66,12 @@ interface Props {
   /** Nhắc giỗ cá nhân: đã chọn nhắc người này chưa (lưu trên máy). */
   gioSelected?: boolean;
   onToggleGioSelected?: (memberId: string, selected: boolean) => void;
+  /** Admin: đổi thứ tự vợ ngay (lên/xuống) trong hồ sơ chồng. */
+  onReorderWife?: (wife: Member, newOrder: number) => Promise<void>;
+  /** Thành viên: gửi toàn bộ thứ tự vợ mới để Admin duyệt. */
+  onProposeWifeOrder?: (husband: Member, orderedWives: Member[], byName: string) => Promise<void>;
+  /** Admin: tích/bỏ tích hiển thị trong file in ngay trong chi tiết. */
+  onTogglePrintVisible?: (member: Member, visible: boolean) => Promise<void>;
 }
 
 export function MemberDetailDrawer({
@@ -76,6 +89,8 @@ export function MemberDetailDrawer({
   onAddPhotos,
   onUpdateCaption,
   onDeleteMedia,
+  onXoaAnh,
+  onAddGravePhoto,
   onSaveStory,
   onDeleteStory,
   onAssignChildMother,
@@ -95,6 +110,9 @@ export function MemberDetailDrawer({
   onRevokeConfirmation,
   gioSelected = false,
   onToggleGioSelected,
+  onReorderWife,
+  onProposeWifeOrder,
+  onTogglePrintVisible,
 }: Props) {
   const [avatarZoom, setAvatarZoom] = useState(false);
   const [assigningChildId, setAssigningChildId] = useState<string | null>(null);
@@ -111,6 +129,11 @@ export function MemberDetailDrawer({
     }
   });
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [selectedWifeId, setSelectedWifeId] = useState<string | null>(null);
+  const [draftWifeIds, setDraftWifeIds] = useState<string[] | null>(null);
+  const [wifeOrderBusy, setWifeOrderBusy] = useState(false);
+  const [wifeOrderError, setWifeOrderError] = useState('');
+  const [wifeOrderDone, setWifeOrderDone] = useState('');
   // Lệnh 016: bấm nút vàng "Xác nhận" mới hiện ô gõ tên.
   const [askName, setAskName] = useState<null | 'confirm' | 'revoke'>(null);
   const [confirmError, setConfirmError] = useState('');
@@ -209,28 +232,83 @@ export function MemberDetailDrawer({
     } finally { setProposingMother(false); }
   };
   const wives =
-    (member.vai_tro === 'xuat_dinh' || member.vai_tro === 'con_gai')
+    member.vai_tro === 'xuat_dinh'
       ? allMembers
-          .filter((m) => m.vai_tro === 'vo_dau' && m.id_chong === member.id && (member.vai_tro === 'xuat_dinh' ? m.gioi_tinh === 'Nu' : m.gioi_tinh === 'Nam'))
+          .filter((m) => m.vai_tro === 'vo_dau' && m.id_chong === member.id)
           .sort((a, b) => a.thu_tu - b.thu_tu)
       : [];
-  const spouse = (member.vai_tro === 'xuat_dinh' || member.vai_tro === 'con_gai') ? (wives[0] ?? null) : family.spouse;
+  const spouse = member.vai_tro === 'xuat_dinh' ? (wives[0] ?? null) : family.spouse;
+  const displayedWives = draftWifeIds
+    ? draftWifeIds.map((id) => wives.find((w) => w.id === id)).filter((w): w is Member => !!w)
+    : wives;
+  const wifeOrderChanged = !!draftWifeIds && draftWifeIds.some((id, i) => id !== wives[i]?.id);
+  const startWifeOrder = (wife: Member) => {
+    setSelectedWifeId(wife.id);
+    setDraftWifeIds(role === 'member' ? wives.map((w) => w.id) : null);
+    setWifeOrderError('');
+    setWifeOrderDone('');
+  };
+  const stopWifeOrder = () => {
+    setSelectedWifeId(null);
+    setDraftWifeIds(null);
+    setWifeOrderError('');
+  };
+  const moveSelectedWife = async (wife: Member, idx: number, direction: -1 | 1) => {
+    if (wifeOrderBusy) return;
+    setWifeOrderError('');
+    setWifeOrderDone('');
+    if (role === 'member') {
+      setDraftWifeIds((prev) => moveWifeInOrder(prev ?? wives.map((w) => w.id), wife.id, direction));
+      return;
+    }
+    if (!onReorderWife) return;
+    setWifeOrderBusy(true);
+    try {
+      await onReorderWife(wife, idx + 1 + direction);
+      setWifeOrderDone(`Đã đưa ${wife.ho_ten} thành vợ thứ ${idx + 1 + direction}.`);
+    } catch (err) {
+      setWifeOrderError(err instanceof Error ? err.message : 'Không đổi được thứ tự vợ.');
+    } finally {
+      setWifeOrderBusy(false);
+    }
+  };
+  const submitWifeOrderProposal = async () => {
+    if (!onProposeWifeOrder || !draftWifeIds || wifeOrderBusy) return;
+    const byName = confirmName.trim();
+    if (!byName) { setWifeOrderError('Vui lòng gõ họ tên người gửi đề xuất.'); return; }
+    if (!wifeOrderChanged) { setWifeOrderError('Thứ tự chưa thay đổi. Bấm ↑ hoặc ↓ để đưa vợ lên/xuống trước.'); return; }
+    setWifeOrderBusy(true);
+    setWifeOrderError('');
+    try {
+      localStorage.setItem('gia_pha_xac_nhan_name_v1', byName);
+      await onProposeWifeOrder(member, displayedWives, byName);
+      stopWifeOrder();
+      setWifeOrderDone('Đã gửi đề xuất thứ tự vợ mới, chờ Admin duyệt.');
+    } catch (err) {
+      setWifeOrderError(err instanceof Error ? err.message : 'Không gửi được đề xuất thứ tự vợ.');
+    } finally {
+      setWifeOrderBusy(false);
+    }
+  };
 
   const avatarColor =
     member.vai_tro === 'xuat_dinh'
       ? '#b91c1c'
       : member.vai_tro === 'vo_dau'
         ? '#1c1917'
-        : '#0369a1';
+        : member.vai_tro === 'chong_re'
+          ? '#92400e'
+          : '#0369a1';
 
   return (
     <div className="fixed inset-0 z-40" onClick={onClose}>
       <div className="absolute inset-0 bg-black/40" />
       <div
-        className="absolute right-0 top-0 h-full w-full max-w-md bg-white shadow-2xl overflow-y-auto"
+        className="absolute right-0 top-0 h-dvh w-full max-w-md bg-white shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="sticky top-0 z-20 px-5 py-5 pr-16 text-white shadow-md" style={{ background: avatarColor }}>
+        {/* Lệnh 027: khung 3 phần. Đầu (tên) và chân (xác nhận + nút) cố định, chỉ phần giữa cuộn. */}
+        <div data-vung="dau" className="shrink-0 relative z-20 px-5 py-5 pr-16 text-white shadow-md" style={{ background: avatarColor }}>
           <button
             type="button"
             className="absolute top-3 right-3 z-10 w-11 h-11 flex items-center justify-center rounded-lg bg-white/20 hover:bg-white/40 text-white cursor-pointer"
@@ -265,19 +343,23 @@ export function MemberDetailDrawer({
               </div>
             )}
             <div className="min-w-0">
-              <h2 className="font-display font-bold text-xl leading-tight truncate">{member.ho_ten}</h2>
+              <h2 className="font-display font-bold text-xl leading-tight truncate-vn">{member.ho_ten}</h2>
+              {member.biet_danh ? (
+                <p className="text-base text-white/90 italic truncate-vn">Thường gọi: {member.biet_danh}</p>
+              ) : null}
               <p className="text-base text-white/85">
-                {member.vai_tro === 'vo_dau' && member.gioi_tinh === 'Nam' ? 'Chồng của con gái' : VAI_TRO_LABELS[member.vai_tro]} • Đời {member.doi} •{' '}
+                {VAI_TRO_LABELS[member.vai_tro]} • Đời {member.doi} •{' '}
                 {TRANG_THAI_LABELS[member.trang_thai]}
               </p>
               <p className="text-base text-white/85">
                 {member.gioi_tinh === 'Nam' ? 'Nam' : 'Nữ'} • Thứ tự:{' '}
-                {member.vai_tro === 'vo_dau' ? (member.gioi_tinh === 'Nam' ? 'Chồng của con gái' : `Vợ thứ ${member.thu_tu}`) : `Con thứ ${member.thu_tu}`}
+                {member.vai_tro === 'vo_dau' && member.id_chong ? `Vợ thứ ${member.thu_tu}` : member.vai_tro === 'vo_dau' ? 'Con dâu chưa rõ chồng' : member.vai_tro === 'chong_re' ? 'Con rể' : `Con thứ ${member.thu_tu}`}
               </p>
             </div>
           </div>
         </div>
 
+        <div data-vung="giua" className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
         <div className="p-5 space-y-5 text-sm">
           {memberPendingList.length > 0 && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-3">
@@ -314,7 +396,7 @@ export function MemberDetailDrawer({
             <p className="mt-1 text-base text-stone-700 leading-relaxed">
               {confirmedWho && <>{confirmedWho}{confirmTime ? ` — ${confirmTime}` : ''}. </>}
               {untickReason && <>{untickReason}{confirmTime ? ` — ${confirmTime}` : ''}. </>}
-              {!confirmedWho && !untickReason && 'Chưa ai xác nhận. Nút xác nhận ở cuối hồ sơ. '}
+              {!confirmedWho && !untickReason && 'Chưa ai xác nhận. Nút xác nhận ở chân khung. '}
               {!confirmationAvailable &&
                 ' Luồng xác nhận chưa kích hoạt trên Supabase (cần chạy schema.sql).'}
             </p>
@@ -376,6 +458,7 @@ export function MemberDetailDrawer({
                 onAddPhotos={onAddPhotos}
                 onUpdateCaption={onUpdateCaption}
                 onDeleteMedia={onDeleteMedia}
+                onXoaAnh={onXoaAnh}
                 onSaveStory={onSaveStory}
                 onDeleteStory={onDeleteStory}
                 showToast={showToast}
@@ -385,27 +468,59 @@ export function MemberDetailDrawer({
           <section>
             <h3 className="flex items-center gap-1.5 font-bold text-stone-900 mb-2">
               <Info className="w-4 h-4" /> Thông tin chi tiết
+              <HelpButton topic="chi_tiet" />
             </h3>
             <div className="space-y-1.5">
-              <InfoItem label="Năm sinh" value={member.nam_sinh || '—'} />
-              <InfoItem label="Ngày mất" value={member.ngay_mat || '—'} />
+              {member.biet_danh ? <InfoItem label="Biệt danh" value={member.biet_danh} /> : null}
+              <InfoItem label="Năm sinh" value={chiNam(member.nam_sinh) || '—'} />
+              <InfoItem label="Năm mất" value={chiNam(member.ngay_mat) || '—'} />
               <InfoItem
                 label="Ngày giỗ"
                 value={member.ngay_gio_am ? `${member.ngay_gio_am} (Âm lịch)` : '—'}
               />
               <InfoItem label="Trạng thái" value={TRANG_THAI_LABELS[member.trang_thai]} />
               <InfoItem label="Vai trò" value={VAI_TRO_LABELS[member.vai_tro]} />
-              <InfoItem label="Nghề nghiệp" value={member.nghe_nghiep || '—'} />
-              <InfoItem label="Nơi công tác" value={member.noi_cong_tac || '—'} />
-              <InfoItem label="Học vị" value={member.hoc_vi || '—'} />
-              <InfoItem label="Học hàm" value={member.hoc_ham || '—'} />
-              <InfoItem label="Giải thưởng" value={member.giai_thuong || '—'} />
-              <InfoItem label="Địa chỉ" value={member.dia_chi || '—'} />
-              <InfoItem label="Số điện thoại" value={member.so_dien_thoai || '—'} />
-              <InfoItem label="Thông tin nhà chồng" value={member.thong_tin_chong || '—'} />
+              {/* Lệnh 025: SĐT, địa chỉ chỉ hiện với người còn sống. */}
+              {showsContactInfo(member) && (
+                <>
+                  <InfoItem label="Địa chỉ" value={member.dia_chi || '—'} />
+                  <InfoItem label="Số điện thoại" value={member.so_dien_thoai || '—'} />
+                </>
+              )}
+              {/* Lệnh 025: nhà chồng chỉ với con gái; 5 mục nghề nghiệp/học vị đã bỏ khỏi màn hình. */}
+              {showsHusbandInfo(member) && (
+                <InfoItem label="Thông tin nhà chồng" value={member.thong_tin_chong || '—'} />
+              )}
               <InfoItem label="Ghi chú" value={member.ghi_chu || '—'} />
+              <label className="flex items-center gap-3 min-h-[44px] cursor-pointer font-semibold text-stone-800">
+                <input
+                  type="checkbox"
+                  checked={member.hien_thi_in !== false}
+                  disabled={role === 'guest'}
+                  onChange={(e) => {
+                    if (role === 'admin' && onTogglePrintVisible) void onTogglePrintVisible(member, e.target.checked);
+                    else onOpenProposalModal(member, 'edit');
+                  }}
+                  className="w-6 h-6 accent-red-800 cursor-pointer disabled:opacity-50"
+                />
+                <span>Hiển thị trên phả đồ và file in
+                  <span className="block text-sm font-normal text-stone-500">Bỏ tích: không hiện trên phả đồ online và file in, chỉ còn trong chi tiết quan hệ.{role === 'member' ? ' Thành viên bấm để gửi đề xuất.' : ''}</span>
+                </span>
+              </label>
             </div>
           </section>
+
+          <MoPhanSection
+            member={member}
+            role={role}
+            photos={media.filter((x) => x.kind === 'mo')}
+            mediaAvailable={mediaAvailable}
+            onAddGravePhoto={onAddGravePhoto}
+            onDeleteMedia={onDeleteMedia}
+            onXoaAnh={onXoaAnh}
+            onEditInfo={() => (role === 'admin' ? onOpenDirectAdminEdit(member) : onOpenProposalModal(member, 'edit'))}
+            showToast={showToast}
+          />
 
           <section>
             <h3 className="flex items-center gap-1.5 font-bold text-stone-900 mb-2">
@@ -454,7 +569,7 @@ export function MemberDetailDrawer({
                     {fatherWives.map((w) => (
                       <option key={w.id} value={w.id}>
                         {w.ho_ten}
-                        {w.nam_sinh ? ` (sinh ${w.nam_sinh})` : ''}
+                        {w.nam_sinh ? ` (sinh ${chiNam(w.nam_sinh)})` : ''}
                       </option>
                     ))}
                   </select>
@@ -466,19 +581,50 @@ export function MemberDetailDrawer({
                 </div>
               )
             )}
-            {(member.vai_tro === 'xuat_dinh' || member.vai_tro === 'con_gai') &&
-              wives.map((w) => (
-                <div key={w.id} className="flex items-center gap-2 py-1">
-                  <span className="text-stone-500 w-14 shrink-0">{w.gioi_tinh === 'Nam' ? 'Chồng:' : 'Vợ:'}</span>
-                  <button
-                    type="button"
-                    className="text-red-800 hover:underline font-semibold cursor-pointer text-left"
-                    onClick={() => onNavigateToMember(w)}
-                  >
-                    {w.ho_ten}
-                  </button>
-                </div>
-              ))}
+            {member.vai_tro === 'xuat_dinh' && wives.length > 0 && (
+              <div className="mt-1">
+                <p className="text-stone-600">Vợ ({wives.length} người, theo thứ tự):</p>
+                {displayedWives.map((w, idx) => {
+                  const selected = selectedWifeId === w.id;
+                  return (
+                    <div key={w.id} className={`flex flex-wrap items-center gap-2 py-1.5 px-2 rounded-lg ${selected ? 'bg-amber-50 ring-1 ring-amber-300' : ''}`}>
+                      <span className="text-stone-500 w-16 shrink-0">Vợ thứ {idx + 1}:</span>
+                      <button type="button" className="text-red-800 hover:underline font-semibold cursor-pointer text-left flex-1 min-w-[130px]" onClick={() => onNavigateToMember(w)}>{w.ho_ten}</button>
+                      {wives.length > 1 && !selected && (role === 'admin' ? !!onReorderWife : role === 'member' && !!onProposeWifeOrder) && (
+                        <button type="button" onClick={() => startWifeOrder(w)} className="min-h-[44px] px-2 rounded-lg border border-amber-300 bg-amber-50 text-sm font-semibold cursor-pointer">
+                          {role === 'admin' ? 'Đổi thứ tự' : 'Đề xuất đổi thứ tự'}
+                        </button>
+                      )}
+                      {wives.length > 1 && selected && (
+                        <>
+                          <button type="button" aria-label={`Đưa ${w.ho_ten} lên`} disabled={wifeOrderBusy || idx === 0} onClick={() => void moveSelectedWife(w, idx, -1)} className="min-w-[44px] min-h-[44px] rounded-lg border border-stone-300 bg-white text-lg font-bold disabled:opacity-30 cursor-pointer">↑</button>
+                          <button type="button" aria-label={`Đưa ${w.ho_ten} xuống`} disabled={wifeOrderBusy || idx === displayedWives.length - 1} onClick={() => void moveSelectedWife(w, idx, 1)} className="min-w-[44px] min-h-[44px] rounded-lg border border-stone-300 bg-white text-lg font-bold disabled:opacity-30 cursor-pointer">↓</button>
+                          <button type="button" disabled={wifeOrderBusy} onClick={stopWifeOrder} className="min-h-[44px] px-2 rounded-lg border border-stone-300 bg-white text-sm font-semibold disabled:opacity-40 cursor-pointer">Xong</button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+                {selectedWifeId && role === 'member' && (
+                  <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 space-y-2">
+                    <p className="text-sm text-amber-950">Bấm ↑/↓ để xếp lại. Thứ tự trên là thứ tự đề xuất mới.</p>
+                    <input
+                      value={confirmName}
+                      onChange={(e) => setConfirmName(e.target.value)}
+                      placeholder="Họ tên người gửi đề xuất"
+                      aria-label="Họ tên người gửi đề xuất thứ tự vợ"
+                      className="w-full min-h-[44px] px-3 rounded-lg border border-amber-300 bg-white text-base"
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" disabled={wifeOrderBusy || !wifeOrderChanged} onClick={() => void submitWifeOrderProposal()} className="min-h-[44px] px-3 rounded-lg bg-red-800 text-white font-bold disabled:opacity-40 cursor-pointer">Gửi đề xuất</button>
+                      <button type="button" disabled={wifeOrderBusy} onClick={stopWifeOrder} className="min-h-[44px] px-3 rounded-lg border border-stone-300 bg-white font-semibold disabled:opacity-40 cursor-pointer">Hủy</button>
+                    </div>
+                  </div>
+                )}
+                {wifeOrderError && <p className="mt-2 text-sm font-semibold text-rose-800">{wifeOrderError}</p>}
+                {wifeOrderDone && <p className="mt-2 text-sm font-semibold text-emerald-800">{wifeOrderDone}</p>}
+              </div>
+            )}
             {member.vai_tro !== 'xuat_dinh' && spouse && (
               <div className="flex items-center gap-2 py-1">
                 <span className="text-stone-500 w-14 shrink-0">Chồng:</span>
@@ -578,7 +724,7 @@ export function MemberDetailDrawer({
                             <span className="font-semibold text-stone-900">
                               {child.ho_ten}
                               {child.thu_tu ? ` (thứ ${child.thu_tu})` : ''}
-                              {child.nam_sinh ? ` • sinh ${child.nam_sinh}` : ''}
+                              {child.nam_sinh ? ` • sinh ${chiNam(child.nam_sinh)}` : ''}
                             </span>
                             <span className="block text-base text-stone-500">
                               {pendingMother
@@ -653,26 +799,36 @@ export function MemberDetailDrawer({
             />
           )}
 
+          <p className="flex items-start gap-1.5 text-base text-stone-500 ">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" /> Mọi thay đổi đều tạo đề xuất
+            và cần Admin phê duyệt trước khi áp dụng.
+          </p>
+        </div>
+        </div>
+        <div
+          data-vung="chan"
+          className="shrink-0 border-t border-stone-200 bg-white px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] space-y-2 max-h-[45dvh] overflow-y-auto overscroll-contain shadow-[0_-4px_10px_rgba(0,0,0,0.06)]"
+        >
           {onConfirmMember && (
             <div
               id="xac-nhan-cuoi-ho-so"
-              className={`rounded-xl border-2 p-3 ${member.xac_nhan === 'da_xac_nhan' ? 'border-emerald-400 bg-emerald-50' : 'border-amber-300 bg-amber-50'}`}
+              className={`rounded-xl border-2 px-3 py-2 ${member.xac_nhan === 'da_xac_nhan' ? 'border-emerald-400 bg-emerald-50' : 'border-amber-300 bg-amber-50'}`}
             >
               {member.xac_nhan === 'da_xac_nhan' ? (
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-base font-extrabold inline-flex items-center gap-2 shadow-sm">
-                    <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-white text-emerald-700 text-sm font-extrabold">✓</span>
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-sm font-extrabold inline-flex items-center gap-1.5 shadow-sm">
+                    <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-white text-emerald-700 text-xs font-extrabold">✓</span>
                     Đã xác nhận
                   </span>
-                  <div className="min-w-0 text-base text-emerald-900">
-                    {confirmedWho}
-                    {confirmTime && <span className="block text-stone-600">Lúc {confirmTime}</span>}
+                  <div className="min-w-0 text-sm leading-tight text-emerald-900">
+                    <span className="block truncate">{confirmedWho}</span>
+                    {confirmTime && <span className="block truncate text-stone-600">Lúc {confirmTime}</span>}
                   </div>
                 </div>
               ) : (
                 <>
-                  <p className="text-base text-stone-700">
-                    Thông tin trên đúng thì bấm "Xác nhận", gõ tên bạn — app tự ghi tên và giờ. Sai thì bấm "Đề xuất sửa".
+                  <p className="text-sm leading-snug text-stone-700">
+                    Đúng thì bấm "Xác nhận" và gõ tên bạn. Sai thì bấm "Đề xuất sửa".
                   </p>
                   {untickReason && (
                     <p className="mt-1 text-base text-amber-900 font-semibold">
@@ -687,7 +843,7 @@ export function MemberDetailDrawer({
                         setConfirmError('');
                         setAskName('confirm');
                       }}
-                      className="mt-2 px-6 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-45 text-amber-950 text-base font-extrabold inline-flex items-center gap-2 shadow-sm cursor-pointer"
+                      className="mt-1.5 px-5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-45 text-amber-950 text-base font-extrabold inline-flex items-center gap-2 shadow-sm cursor-pointer"
                     >
                       <ShieldCheck className="w-5 h-5" /> Xác nhận
                     </button>
@@ -719,7 +875,7 @@ export function MemberDetailDrawer({
                     autoFocus
                     value={confirmName}
                     onChange={(e) => setConfirmName(e.target.value)}
-                    placeholder={askName === 'revoke' ? (editorName || 'Tên Admin') : 'Gõ tên bạn, VD: Phạm Công.....'}
+                    placeholder={askName === 'revoke' ? (editorName || 'Tên Admin') : 'Gõ tên bạn, VD: Mẫu Văn An'}
                     aria-label={askName === 'revoke' ? 'Tên Admin' : 'Tên người xác nhận'}
                     className="flex-1 min-w-[180px] px-3 py-2 rounded-lg border-2 border-amber-400 bg-white text-base"
                   />
@@ -740,7 +896,7 @@ export function MemberDetailDrawer({
                       setAskName(null);
                       setConfirmError('');
                     }}
-                    className="px-3 py-2 rounded-xl bg-white border border-stone-300 text-stone-700 text-base font-semibold cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-xl bg-white border border-stone-300 text-stone-700 text-base font-semibold cursor-pointer"
                   >
                     Hủy
                   </button>
@@ -753,10 +909,12 @@ export function MemberDetailDrawer({
             </div>
           )}
 
-          <div className="flex flex-wrap gap-2 pb-2">
+          {/* Đang gõ tên xác nhận: ẩn hàng nút cho gọn, chừa chỗ cho bàn phím. */}
+          {!askName && (
+          <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
-              className="px-3 py-2 rounded-xl bg-red-800 hover:bg-red-900 text-white text-base font-bold flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1.5 rounded-xl bg-red-800 hover:bg-red-900 text-white text-sm font-bold flex items-center gap-1 cursor-pointer"
               onClick={() => onOpenProposalModal(member, 'edit')}
             >
               <Pencil className="w-3.5 h-3.5" /> Đề xuất sửa
@@ -764,7 +922,7 @@ export function MemberDetailDrawer({
             {member.vai_tro !== 'vo_dau' && (
               <button
                 type="button"
-                className="px-3 py-2 rounded-xl bg-white border border-stone-300 hover:bg-stone-50 text-base font-bold flex items-center gap-1 cursor-pointer"
+                className="px-2.5 py-1.5 rounded-xl bg-white border border-stone-300 hover:bg-stone-50 text-sm font-bold flex items-center gap-1 cursor-pointer"
                 onClick={() => onOpenProposalModal(member, 'add_child')}
               >
                 <UserPlus className="w-3.5 h-3.5" /> Thêm con
@@ -773,7 +931,7 @@ export function MemberDetailDrawer({
             {member.vai_tro === 'xuat_dinh' && (
               <button
                 type="button"
-                className="px-3 py-2 rounded-xl bg-white border border-stone-300 hover:bg-stone-50 text-base font-bold flex items-center gap-1 cursor-pointer"
+                className="px-2.5 py-1.5 rounded-xl bg-white border border-stone-300 hover:bg-stone-50 text-sm font-bold flex items-center gap-1 cursor-pointer"
                 onClick={() => onOpenProposalModal(member, 'add_spouse')}
               >
                 <HeartHandshake className="w-3.5 h-3.5" /> Thêm vợ
@@ -781,14 +939,14 @@ export function MemberDetailDrawer({
             )}
             <button
               type="button"
-              className="px-3 py-2 rounded-xl bg-white border border-stone-300 hover:bg-stone-50 text-base font-bold flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1.5 rounded-xl bg-white border border-stone-300 hover:bg-stone-50 text-sm font-bold flex items-center gap-1 cursor-pointer"
               onClick={() => onOpenKinshipFromMember(member)}
             >
               <Users className="w-3.5 h-3.5" /> Xem quan hệ
             </button>
             <button
               type="button"
-              className="px-3 py-2 rounded-xl bg-white border border-stone-300 hover:bg-stone-50 text-base font-bold flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1.5 rounded-xl bg-white border border-stone-300 hover:bg-stone-50 text-sm font-bold flex items-center gap-1 cursor-pointer"
               onClick={() => {
                 onFocusSubtree(member.id);
                 onClose();
@@ -799,18 +957,14 @@ export function MemberDetailDrawer({
             {role === 'admin' && (
               <button
                 type="button"
-                className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-base font-bold flex items-center gap-1 cursor-pointer"
+                className="px-2.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-sm font-bold flex items-center gap-1 cursor-pointer"
                 onClick={() => onOpenDirectAdminEdit(member)}
               >
                 <Pencil className="w-3.5 h-3.5" /> Sửa trực tiếp (Admin)
               </button>
             )}
           </div>
-
-          <p className="flex items-start gap-1.5 text-base text-stone-500 pb-4">
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" /> Mọi thay đổi đều tạo đề xuất
-            và cần Admin phê duyệt trước khi áp dụng.
-          </p>
+          )}
         </div>
       </div>
 

@@ -123,6 +123,7 @@ export function changeSourceLabel(source: string): string {
 
 /** Giá trị hiển thị trong lịch sử: trống -> "(trống)", boolean '1'/'' -> Có/Không. */
 export function formatChangeValue(field: string, value: string | null | undefined): string {
+  if (field === 'hien_thi_in') return value === '1' || value === 'true' ? 'Có hiển thị' : 'Ẩn phả đồ + file in';
   if (field === 'chua_xac_minh') {
     return value === '1' || value === 'true' ? 'Có (chưa xác minh)' : 'Không';
   }
@@ -136,7 +137,7 @@ export function formatChangeValue(field: string, value: string | null | undefine
     return labels[(value ?? '').trim()] ?? (value ?? '(trống)');
   }
   const v = (value ?? '').trim();
-  if (['id', 'id_bo', 'id_chong', 'id_me'].includes(field)) return v === '' ? '(chưa nối)' : '(đã nối người thân)';
+  if (['id', 'id_bo', 'id_chong', 'id_vo', 'id_me'].includes(field)) return v === '' ? '(chưa nối)' : '(đã nối người thân)';
   return v === '' ? '(trống)' : v;
 }
 

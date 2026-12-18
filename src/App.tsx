@@ -20,10 +20,13 @@ import {
   WifiOff,
   Wrench,
   X,
+  HelpCircle,
+  UserPlus,
 } from 'lucide-react';
 import { AdminBranchEditorTab } from './components/AdminBranchEditorTab';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AdminDirectEditModal } from './components/AdminDirectEditModal';
+import { anhChoXoa } from './utils/moPhan';
 import { ApprovalQueueModal } from './components/ApprovalQueueModal';
 import {
   AdminBackupModal,
@@ -34,9 +37,12 @@ import { KinshipModal } from './components/KinshipModal';
 import { LunarCalendarModal } from './components/LunarCalendarModal';
 import { MemberDetailDrawer } from './components/MemberDetailDrawer';
 import { ChangeHistoryModal, formatChangeTime } from './components/ChangeHistory';
+// Lệnh 032: giữ bảng "Tiến độ xác nhận" của bản họ Nguyễn Ô Cách (anh Hán chọn giữ).
+import { ConfirmationProgressModal } from './components/ConfirmationProgressModal';
 import { OrgChartCanvas } from './components/OrgChartCanvas';
 import { PrintModal } from './components/PrintModal';
 import { ProposalModal } from './components/ProposalModal';
+import { GuideModal, guideSeen, markGuideSeen } from './components/HuongDan';
 import { StatisticsModal } from './components/StatisticsModal';
 import { ConfirmationPage } from './components/ConfirmationPage';
 import { ConfirmationListModal } from './components/ConfirmationListModal';
@@ -45,12 +51,25 @@ import { SymbolLegend } from './components/SymbolBadges';
 import { TreeControlActions, TreeDisplayControls } from './components/TreeDisplayControls';
 import { useGenealogyStore } from './hooks/useGenealogyStore';
 import { CsvColumnKey, Member, MemberChange } from './types/genealogy';
-import { detectDataWarnings, hasOcrWarningText } from './utils/genealogyRules';
+import { detectDataWarnings, hasOcrWarningText, rankMemberSearch } from './utils/genealogyRules';
+import { UpdateGuide } from './components/UpdateGuide';
 import { motherConfirmNote } from './utils/motherProposal';
+import { encodeWifeOrder, WIFE_ORDER_CHANGE_FIELD, WIFE_ORDER_REQUEST_TYPE, wivesOfHusband } from './utils/wifeOrder';
 import { daysLeftLabel, upcomingAnniversaries } from './utils/lunar';
+import { membersForTree } from './utils/printVisibility';
 
 export function App() {
   const store = useGenealogyStore();
+  useEffect(() => {
+    // Lệnh 024 (anh Hán 15/12: "ai cần thì đọc lần đầu thôi"): chỉ tự hiện một
+    // lần trên mỗi máy. Ghi "đã xem" ngay lúc mở, không đợi bấm Đóng, vì trên
+    // Android bấm nút Quay lại / tắt app giữa chừng thì hộp chưa kịp ghi và lần
+    // đăng nhập sau lại hiện. Mở lại bằng nút "Hướng dẫn" trên thanh đầu.
+    if (store.role === 'member' && !guideSeen()) {
+      markGuideSeen();
+      setGuideOpen(true);
+    }
+  }, [store.role]);
 
   // Main workspace tab: ORG_CHART vs ADMIN_BRANCH_EDITOR (Admin only!)
   const [activeTab, setActiveTab] = useState<'ORG_CHART' | 'ADMIN_EDITOR'>('ORG_CHART');
@@ -90,7 +109,7 @@ export function App() {
 
   const [filterDoi, setFilterDoi] = useState<number | 'all'>('all');
   const [filterStatus, setFilterStatus] = useState<'all' | 'con_song' | 'da_mat'>('all');
-  const [filterAcademic, setFilterAcademic] = useState<'all' | 'hoc_vi' | 'liet_sy'>('all');
+  const [filterAcademic, setFilterAcademic] = useState<'all' | 'liet_sy'>('all');
   const [filterNeedsCheck, setFilterNeedsCheck] = useState<boolean>(false);
   const [showFilterBar, setShowFilterBar] = useState<boolean>(false);
   const [showFilteredResultsDrawer, setShowFilteredResultsDrawer] = useState<boolean>(false);
@@ -106,12 +125,14 @@ export function App() {
   // Modals state
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [confirmationProgressOpen, setConfirmationProgressOpen] = useState(false);
   const [lunarModalOpen, setLunarModalOpen] = useState(false);
   const [statsModalOpen, setStatsModalOpen] = useState(false);
   const [printModalOpen, setPrintModalOpen] = useState(false);
   const [kinshipModalOpen, setKinshipModalOpen] = useState(false);
   const [kinshipInitialMember, setKinshipInitialMember] = useState<Member | null>(null);
   const [approvalModalOpen, setApprovalModalOpen] = useState(false);
+  const [approvalInitialTab, setApprovalInitialTab] = useState<'PENDING' | 'PASSWORDS'>('PENDING');
   // Lệnh 016: danh sách "Xác nhận: X / tổng" cho mọi người đã đăng nhập.
   const [confirmationListOpen, setConfirmationListOpen] = useState(false);
   // Mục 4: link theo chi /xac-nhan/<id> (SPA, cấu hình triển khai đã rewrite mọi
@@ -129,6 +150,8 @@ export function App() {
     fromConfirmation?: boolean;
     senderName?: string;
     senderRelation?: string;
+    /** Nút "Thêm người" trên màn chính: mở thẳng bước chọn cách thêm. */
+    startWithAdd?: boolean;
   }>({
     open: false,
     member: null,
@@ -147,6 +170,8 @@ export function App() {
   // PWA beforeinstallprompt capture
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<any>(null);
   const [pwaModalOpen, setPwaModalOpen] = useState(false);
+  // Lệnh 013 (5.8): hướng dẫn 4 bước, tự hiện lần đầu Thành viên vào app trên máy này.
+  const [guideOpen, setGuideOpen] = useState(false);
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -174,6 +199,8 @@ export function App() {
   );
 
   // Real-time warnings
+  // Bỏ tích hiển thị: ẩn cả cây online + file in; tìm kiếm/thống kê/Tiến độ vẫn dùng store.members.
+  const treeMembers = useMemo(() => membersForTree(store.members), [store.members]);
   const warnings = useMemo(() => detectDataWarnings(store.members), [store.members]);
   const warningMemberIds = useMemo(() => new Set(warnings.map((w) => w.memberId)), [warnings]);
 
@@ -183,22 +210,12 @@ export function App() {
   );
 
   // Live search matches
-  const searchResults = useMemo(() => {
-    const q = searchQuery.trim().toLocaleLowerCase('vi-VN');
-    if (!q) return [];
-    return store.members
-      .filter(
-        (m) =>
-          m.ho_ten.toLocaleLowerCase('vi-VN').includes(q) ||
-          m.id.toLocaleLowerCase('vi-VN').includes(q) ||
-          m.nam_sinh.toLocaleLowerCase('vi-VN').includes(q) ||
-          m.ngay_gio_am.toLocaleLowerCase('vi-VN').includes(q) ||
-          m.nghe_nghiep.toLocaleLowerCase('vi-VN').includes(q) ||
-          m.dia_chi.toLocaleLowerCase('vi-VN').includes(q) ||
-          m.ghi_chu.toLocaleLowerCase('vi-VN').includes(q)
-      )
-      .slice(0, 25);
-  }, [searchQuery, store.members]);
+  const searchResults = useMemo(
+    // Tìm không dấu ("mau van an" ra "MẪU VĂN AN"), cả biệt danh; xếp hạng:
+    // khớp nguyên cụm/đúng dấu lên đầu, rồi theo đời.
+    () => rankMemberSearch(store.members, searchQuery, 50),
+    [searchQuery, store.members],
+  );
 
   // Multi-criteria Filter calculation
   const isAnyFilterActive =
@@ -212,7 +229,6 @@ export function App() {
     return store.members.filter((m) => {
       if (filterDoi !== 'all' && m.doi !== filterDoi) return false;
       if (filterStatus !== 'all' && m.trang_thai !== filterStatus) return false;
-      if (filterAcademic === 'hoc_vi' && !m.hoc_vi.trim() && !m.hoc_ham.trim()) return false;
       if (filterAcademic === 'liet_sy') {
         const txt = `${m.giai_thuong} ${m.ghi_chu}`.toLocaleUpperCase('vi-VN');
         if (!txt.includes('LIỆT SỸ') && !txt.includes('LIỆT SĨ')) return false;
@@ -239,9 +255,22 @@ export function App() {
 
   const jumpAndFocusMember = (member: Member, openDrawer = true) => {
     setActiveTab('ORG_CHART');
-    // If focusedRootId is set and target isn't inside it, clear focusedRootId so we can jump anywhere
+    // Đang xem riêng nhánh mà người đích nằm ngoài nhánh mới bỏ gốc nhánh;
+    // nằm trong nhánh thì giữ nguyên để không văng về đầu cây.
     if (focusedRootId) {
-      setFocusedRootId(null);
+      const byId = new Map(store.members.map((m) => [m.id, m]));
+      let cur: Member | undefined = member;
+      let inside = false;
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        if (cur.id === focusedRootId) {
+          inside = true;
+          break;
+        }
+        cur = byId.get(cur.id_chong || cur.id_bo || '');
+      }
+      if (!inside) setFocusedRootId(null);
     }
     setHighlightedMemberId(member.id);
     setFocusRequest({ memberId: member.id, nonce: Date.now() });
@@ -339,7 +368,7 @@ export function App() {
       )}
       {searchDropdownOpen && searchQuery.trim() && (
         <div
-          className={`absolute mt-1.5 bg-white text-stone-900 rounded-xl shadow-2xl border border-stone-200 max-h-72 overflow-y-auto z-50 divide-y divide-stone-100 ${
+          className={`absolute mt-1.5 bg-white text-stone-900 rounded-xl shadow-2xl border border-stone-200 max-h-96 overflow-y-auto overscroll-contain z-50 divide-y divide-stone-100 ${
             variant === 'header'
               ? 'left-0 right-0'
               : 'right-0 w-[min(22rem,calc(100vw-1.5rem))]'
@@ -361,7 +390,7 @@ export function App() {
                 className="w-full px-3.5 py-2 text-left hover:bg-amber-50 flex items-center justify-between gap-2 cursor-pointer"
               >
                 <div className="min-w-0">
-                  <div className="font-bold text-xs text-stone-900 truncate">{m.ho_ten}</div>
+                  <div className="font-bold text-xs text-stone-900 truncate-vn">{m.ho_ten}</div>
                   <div className="text-[11px] text-stone-500 truncate">
                     Đời {m.doi}
                     {m.nam_sinh ? `• Sinh: ${m.nam_sinh}` : ''}
@@ -435,7 +464,7 @@ export function App() {
         <div className="relative w-full max-w-xl">
           <img
             src="/images/ui-title-banner.png"
-            alt="Gia phả họ phạm"
+            alt="Gia phả dòng tộc"
             className="w-full h-auto rounded-xl shadow-lg border-2 border-amber-700/40"
           />
         </div>
@@ -541,12 +570,17 @@ export function App() {
           {/* Brand Title & Realtime Indicator */}
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-amber-400/15 border border-amber-300/60 flex items-center justify-center font-serif font-extrabold text-amber-300 text-base sm:text-lg shrink-0 shadow-inner">
-              {(store.settings.ten_ho?.trim() || 'MẪU').charAt(0).toUpperCase()}
+              {/* VITE_CHU_HUY_HIEU đặt chữ riêng trên huy hiệu; trống thì lấy chữ đầu Tên họ. */}
+              {((import.meta.env.VITE_CHU_HUY_HIEU as string | undefined) ?? '').trim() ||
+                (store.settings.ten_ho?.trim() || 'MẪU').charAt(0).toUpperCase()}
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="font-extrabold text-sm sm:text-lg tracking-tight text-amber-100 truncate">
-                  GIA PHẢ DÒNG TỘC
+                <h1 className="font-extrabold text-sm sm:text-lg tracking-tight text-amber-100 truncate-vn">
+                  {/* Lệnh 025: có "Tên họ" trong Cài đặt thì ghi "… HỌ <TÊN HỌ>" như bản họ dùng. */}
+                  {store.settings.ten_ho?.trim()
+                    ? `GIA PHẢ DÒNG TỘC HỌ ${store.settings.ten_ho.trim().toLocaleUpperCase('vi-VN')}`
+                    : 'GIA PHẢ DÒNG TỘC'}
                 </h1>
                 {/* Realtime Connection Pill */}
                 <span
@@ -653,6 +687,37 @@ export function App() {
             </button>
           )}
 
+          {/* Lệnh 024: nút "Thêm người" cho Thành viên ngay trên màn chính,
+              kể cả khi phần đầu thu gọn (mặc định trên điện thoại). */}
+          {headerCollapsed && store.role === 'member' && (
+            <button
+              type="button"
+              data-testid="nut-them-nguoi"
+              onClick={() =>
+                setProposalState({ open: true, member: null, mode: 'edit', startWithAdd: true })
+              }
+              className="order-2 px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-amber-950 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
+              title="Thêm con, vợ / con dâu vào gia phả (gửi Admin duyệt)"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              Thêm người
+            </button>
+          )}
+
+          {/* Lệnh 024: nút Hướng dẫn cũng hiện khi phần đầu thu gọn (mặc định
+              trên điện thoại), trước đây chỉ có khi mở rộng nên không thấy. */}
+          {headerCollapsed && (
+            <button
+              type="button"
+              onClick={() => setGuideOpen(true)}
+              className="order-2 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-amber-50 border border-white/15 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
+              title="Hướng dẫn dùng app"
+            >
+              <HelpCircle className="w-3.5 h-3.5 text-amber-200" />
+              Hướng dẫn
+            </button>
+          )}
+
           {/* Search: màn rộng trong header; điện thoại chuyển ra ngoài
               header, cạnh nút "Hướng dẫn hiển thị" (không trùng hai ô). */}
           {renderSearchBox(
@@ -677,7 +742,7 @@ export function App() {
                   ? 'bg-amber-400 text-amber-950 border-amber-300 font-bold'
                   : 'bg-white/10 hover:bg-white/20 text-amber-50 border-white/15'
               }`}
-              title="Bộ lọc theo Đời, Sống/Mất, Học vị, Cần kiểm tra"
+              title="Bộ lọc theo Đời, Sống/Mất, Liệt sỹ, Cần kiểm tra"
             >
               <Filter className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Lọc</span>
@@ -715,7 +780,7 @@ export function App() {
               type="button"
               onClick={() => setPrintModalOpen(true)}
               className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-amber-50 border border-white/15 text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer"
-              title="In ấn gia phả — xuất ảnh PNG, lịch sử ấn bản, tra cứu phạm húy"
+              title="In ấn gia phả — xuất ảnh JPEG, lịch sử ấn bản, tra cứu phạm húy"
             >
               <Printer className="w-3.5 h-3.5 text-amber-300" />
               <span className="hidden sm:inline">In ấn</span>
@@ -753,15 +818,28 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
-                  const target = selectedMember || store.members[0];
-                  if (target) {
-                    setProposalState({ open: true, member: target, mode: 'edit' });
-                  }
+                  // Mở chung: vào bước chọn/tìm tên hoặc thêm mới người,
+                  // không mặc định Cụ Tổ (members[0]).
+                  setProposalState({ open: true, member: null, mode: 'edit' });
                 }}
                 className="px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-amber-950 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>Đề xuất</span>
+              </button>
+            )}
+            {store.role === 'member' && (
+              <button
+                type="button"
+                data-testid="nut-them-nguoi"
+                onClick={() =>
+                  setProposalState({ open: true, member: null, mode: 'edit', startWithAdd: true })
+                }
+                className="px-2.5 py-1.5 rounded-xl bg-amber-300 hover:bg-amber-200 text-amber-950 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                title="Thêm con, vợ / con dâu vào gia phả (gửi Admin duyệt)"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Thêm người</span>
               </button>
             )}
 
@@ -771,15 +849,26 @@ export function App() {
                 {/* FIFO Approval Queue & Password Config */}
                 <button
                   type="button"
-                  onClick={() => setApprovalModalOpen(true)}
+                  onClick={() => { setApprovalInitialTab('PENDING'); setApprovalModalOpen(true); }}
                   className="relative px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-amber-950 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
                   title="Phê duyệt hàng chờ FIFO & Đổi mật khẩu"
                 >
                   <Bell className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Duyệt</span>
                   <span className="px-1.5 py-0.2 rounded-full bg-red-900 text-white text-[10px]">
-                    {store.pendingOnly.length}
+                    {store.pendingOnly.length + anhChoXoa(store.media).length}
                   </span>
+                </button>
+
+                {/* 16/12/2026 anh Hán: nút riêng mở thẳng Đổi mật khẩu cả hai */}
+                <button
+                  type="button"
+                  onClick={() => { setApprovalInitialTab('PASSWORDS'); setApprovalModalOpen(true); }}
+                  className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-amber-50 border border-white/15 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                  title="Đổi mật khẩu Admin hoặc Thành viên (xác nhận mật khẩu Admin hiện tại)"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Đổi mật khẩu</span>
                 </button>
 
                 {/* Nhật ký sửa tổng (kể cả Admin) */}
@@ -793,18 +882,32 @@ export function App() {
                   <span className="hidden md:inline">Lịch sử thay đổi</span>
                 </button>
 
+                {/* Lệnh 037: bỏ nút khiên Tiến độ ở đây (anh Hán chọn); Admin mở
+                    Tiến độ xác nhận từ nút trong hộp Xác nhận. */}
+
                 {/* Exclusive CSV / JSON Export & Import */}
                 <button
                   type="button"
                   onClick={() => setBackupModalOpen(true)}
                   className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
-                  title="Độc quyền Admin: Xuất/Nhập CSV (23 cột UTF-8 BOM) & JSON"
+                  title="Độc quyền Admin: Xuất/Nhập CSV (26 cột UTF-8 BOM) & JSON"
                 >
                   <Database className="w-3.5 h-3.5" />
                   <span className="hidden md:inline">CSV / JSON</span>
                 </button>
               </>
             )}
+
+            {/* Lệnh 013: nút Hướng dẫn (mọi vai trò) */}
+            <button
+              type="button"
+              onClick={() => setGuideOpen(true)}
+              className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-amber-50 border border-white/15 text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
+              title="Hướng dẫn dùng app"
+            >
+              <HelpCircle className="w-4 h-4 text-amber-200" />
+              <span>Hướng dẫn</span>
+            </button>
 
             {/* PWA Install Guide / Native Install Button */}
             <button
@@ -912,8 +1015,7 @@ export function App() {
               onChange={(e) => setFilterAcademic(e.target.value as any)}
               className="px-2.5 py-1 rounded-lg border border-amber-300 bg-white font-semibold"
             >
-              <option value="all">Tất cả Học vị / Danh hiệu</option>
-              <option value="hoc_vi">Có Học vị / Học hàm</option>
+              <option value="all">Tất cả (cả Liệt sỹ)</option>
               <option value="liet_sy">Liệt sỹ</option>
             </select>
 
@@ -1014,6 +1116,9 @@ export function App() {
               variant="panel"
               onAction={() => setDisplayGuideOpen(false)}
             />
+            <div className="mt-2.5">
+              <UpdateGuide />
+            </div>
           </div>
         )}
       </div>
@@ -1032,7 +1137,7 @@ export function App() {
                 className="flex-1 min-w-0 inline-flex items-center gap-1.5 font-bold text-amber-950 cursor-pointer text-left"
               >
                 <Bell className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">
+                <span className="truncate-vn">
                   Giỗ sắp tới ({upcomingGio.length}) • {upcomingGio[0].member.ho_ten} •{' '}
                   {daysLeftLabel(upcomingGio[0].daysLeft)}
                 </span>
@@ -1120,7 +1225,7 @@ export function App() {
       <ErrorBoundary resetKeys={[activeTab]} onReset={() => setActiveTab('ORG_CHART')}>
       {activeTab === 'ORG_CHART' ? (
         <OrgChartCanvas
-          members={store.members}
+          members={treeMembers}
           selectedMemberId={selectedMemberId}
           highlightedMemberId={highlightedMemberId}
           focusedRootId={focusedRootId}
@@ -1181,6 +1286,8 @@ export function App() {
         onAddPhotos={store.addPhotos}
         onUpdateCaption={store.updateMediaCaption}
         onDeleteMedia={store.deleteMedia}
+        onXoaAnh={store.xoaAnh}
+        onAddGravePhoto={store.addGravePhoto}
         onSaveStory={store.saveStory}
         onDeleteStory={store.deleteStory}
         onAssignChildMother={(child, motherId) => {
@@ -1211,6 +1318,28 @@ export function App() {
           selectedMember ? store.gioSelectedIds.includes(selectedMember.id) : false
         }
         onToggleGioSelected={store.toggleGioSelected}
+        onReorderWife={async (wife, newOrder) => {
+          await store.adminUpdateMembers([{ ...wife, thu_tu: newOrder }], `Sắp xếp thứ tự vợ ${wife.ho_ten} thành vợ thứ ${newOrder}`);
+        }}
+        onProposeWifeOrder={async (husband, orderedWives, byName) => {
+          const current = wivesOfHusband(store.members, husband.id);
+          await store.submitPendingRequest({
+            targetId: husband.id,
+            baseVersion: husband.version || 1,
+            type: WIFE_ORDER_REQUEST_TYPE,
+            note: `Đề xuất thứ tự vợ của ${husband.ho_ten}: ${orderedWives.map((w, i) => `Vợ thứ ${i + 1}: ${w.ho_ten}`).join('; ')}`,
+            by: byName,
+            changes: {
+              [WIFE_ORDER_CHANGE_FIELD]: {
+                old: encodeWifeOrder(current.map((w) => w.id)),
+                new: encodeWifeOrder(orderedWives.map((w) => w.id)),
+              },
+            },
+          });
+        }}
+        onTogglePrintVisible={async (m, visible) => {
+          await store.adminUpdateMembers([{ ...m, hien_thi_in: visible }], `${visible ? 'Hiển thị' : 'Ẩn'} ${m.ho_ten} trên phả đồ và file in`);
+        }}
         fetchMemberChanges={store.fetchMemberChanges}
         onRestoreChange={async (member, change: MemberChange) => {
           // Khôi phục old_value qua đường sửa trực tiếp (ghi dòng nhật ký
@@ -1230,7 +1359,7 @@ export function App() {
             [field]:
               field === 'doi' || field === 'thu_tu'
                 ? Math.max(1, parseInt(raw, 10) || 1)
-                : field === 'chua_xac_minh'
+                : field === 'chua_xac_minh' || field === 'hien_thi_in'
                   ? raw === '1' || raw === 'true'
                   : raw,
           } as Member;
@@ -1292,6 +1421,10 @@ export function App() {
         editorName={store.editorName}
         onEditorNameChange={store.setEditorName}
         onLogFinalExport={logFinalExport}
+        onOpenMember={(member) => {
+          setPrintModalOpen(false);
+          jumpAndFocusMember(member, true);
+        }}
       />
 
       <ConfirmationListModal
@@ -1302,7 +1435,37 @@ export function App() {
           jumpAndFocusMember(member, true);
         }}
         onClose={() => setConfirmationListOpen(false)}
+        onOpenProgress={
+          store.role === 'admin' || store.role === 'member'
+            ? () => {
+                setConfirmationListOpen(false);
+                setConfirmationProgressOpen(true);
+              }
+            : undefined
+        }
       />
+
+      {/* Lệnh 037 + anh Hán 16/12: Tiến độ mở cho cả Thành viên, xem danh sách từng chi;
+          phần duyệt/chờ duyệt/tranh chấp chỉ hiện khi isAdmin. */}
+      {(store.role === 'admin' || store.role === 'member') && (
+        <ConfirmationProgressModal
+          open={confirmationProgressOpen}
+          isAdmin={store.role === 'admin'}
+          members={store.members}
+          confirmations={store.confirmations}
+          pendingRequests={store.pendingOnly}
+          available={store.confirmationAvailable}
+          editorName={store.editorName}
+          onEditorNameChange={store.setEditorName}
+          onApproveConfirmation={store.adminApproveConfirmation}
+          onConfirmMember={(member, byName) => store.confirmMember(member, byName)}
+          onOpenMember={(member) => {
+            setConfirmationProgressOpen(false);
+            jumpAndFocusMember(member, true);
+          }}
+          onClose={() => setConfirmationProgressOpen(false)}
+        />
+      )}
 
       <KinshipModal
         open={kinshipModalOpen}
@@ -1322,6 +1485,11 @@ export function App() {
         generateNextMemberId={store.generateNextMemberId}
         onSubmitProposal={store.submitPendingRequest}
         onClose={() => setProposalState({ open: false, member: null, mode: 'edit' })}
+        startWithAdd={proposalState.startWithAdd === true}
+        onSubmitted={(member) => {
+          const fresh = store.members.find((m) => m.id === member.id) ?? member;
+          jumpAndFocusMember(fresh, true);
+        }}
       />
 
       {store.role === 'admin' && (
@@ -1331,10 +1499,14 @@ export function App() {
             members={store.members}
             requests={store.requests}
             settings={store.settings}
+            anhChoXoa={anhChoXoa(store.media)}
+            onDuyetXoaAnh={store.duyetXoaAnh}
+            onGiuAnh={store.giuAnh}
             onApprove={store.approvePendingRequest}
             onReject={store.rejectPendingRequest}
-            onUpdatePasswords={store.updatePasswords}
+            onChangePassword={store.changePassword}
             onUpdateReminderSettings={store.updateReminderSettings}
+            initialTab={approvalInitialTab}
             onClose={() => setApprovalModalOpen(false)}
           />
 
@@ -1363,7 +1535,7 @@ export function App() {
             getLastExportAt={store.getLastExportAt}
             recordExport={store.recordExport}
             prepareProposed={store.prepareProposedWithSpouseSync}
-            onVerifyAdminPassword={store.verifyAdminPassword}
+            onCheckAdminPassword={store.checkAdminPassword}
             onLogFinalExportReasons={(reasons) =>
               store.logFinalExportReasons(reasons, store.editorName).then(() => undefined)
             }
@@ -1389,6 +1561,10 @@ export function App() {
             }
             onDelete={store.adminDeleteMember}
             onClose={() => setDirectEditState({ open: false, member: null, isNew: false })}
+            onSaved={(updated) => {
+              const fresh = store.members.find((m) => m.id === updated.id) ?? updated;
+              jumpAndFocusMember(fresh, true);
+            }}
           />
         </>
       )}
@@ -1400,6 +1576,7 @@ export function App() {
         onClose={() => setLoginModalOpen(false)}
       />
 
+      {guideOpen ? <GuideModal onClose={() => setGuideOpen(false)} showProcess={store.role === 'admin'} /> : null}
       <PwaInstallModal
         open={pwaModalOpen}
         canNativeInstall={Boolean(deferredInstallPrompt)}

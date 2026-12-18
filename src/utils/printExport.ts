@@ -1,9 +1,10 @@
 import { Member } from '../types/genealogy';
-import { layoutPoster, measurePoster, POSTER_MM, type PosterLayoutOptions } from './posterLayout';
+import { layoutPoster, measurePoster, posterChosenOptions, POSTER_MM, KHUNG_IN_CO_SAN_CHU, type PosterLayoutOptions } from './posterLayout';
 import { POSTER_FONTS } from './posterFonts';
 import { drawPoster } from './posterDraw';
 import { layoutRowPoster, measureRowPoster, type RowLayoutOptions } from './posterRowLayout';
 import { drawRowPoster } from './posterRowDraw';
+import { membersForPrint } from './printVisibility';
 import {
   AVATAR_PRIMARY_PX,
   AVATAR_WIFE_PX,
@@ -117,7 +118,8 @@ export function getScopeLabel(scope: PrintScope, members: Member[]): string {
   return root ? `Chi ${normalizeHoTen(root.ho_ten)} (Đời ${root.doi})` : 'Theo chi';
 }
 
-export function filterMembersForScope(members: Member[], scope: PrintScope): Member[] {
+export function filterMembersForScope(allMembers: Member[], scope: PrintScope): Member[] {
+  const members = membersForPrint(allMembers);
   if (scope.kind === 'all' || scope.kind === 'poster') return members;
   const maxDoi = Math.max(...members.map((m) => m.doi));
   if (scope.kind === 'recent3') return members.filter((m) => m.doi >= maxDoi - 2);
@@ -764,7 +766,7 @@ export function printFileName(scope: PrintScope, members: Member[]): string {
   const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(
     d.getDate(),
   ).padStart(2, '0')}`;
-  return `gia-pha-mau-${label}-${ymd}.png`;
+  return `gia-pha-mau-${label}-${ymd}.jpg`;
 }
 
 /**
@@ -1003,18 +1005,36 @@ export async function renderPrintCanvas(
   };
 }
 
-export function downloadCanvasPng(canvas: HTMLCanvasElement, fileName: string) {
-  canvas.toBlob((blob) => {
-    if (!blob) return;
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-  }, 'image/png');
+// Anh Hán 16/12/2026: JPEG in phải nét đẹp tầm 10MB (bản 0,92/4800px
+// trên điện thoại chữ mờ). Khổ đầy đủ 9600×4800 + chất lượng 0,98.
+export const PRINT_JPEG_QUALITY = 0.98;
+export const PRINT_EXPORT_WIDTH = 9600;
+export const PRINT_EXPORT_FALLBACK_WIDTH = 7200;
+
+export async function canvasToJpegBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  const blob = await new Promise<Blob | null>((resolve) => {
+    canvas.toBlob(resolve, 'image/jpeg', PRINT_JPEG_QUALITY);
+  });
+  if (!blob || blob.size === 0) throw new Error('Trình duyệt không tạo được file JPEG, hãy thử lại.');
+  return blob;
+}
+
+export function downloadBlob(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // Điện thoại tải chậm hơn máy tính: giữ URL đủ lâu để trình duyệt nhận file.
+  window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+export async function downloadCanvasJpeg(canvas: HTMLCanvasElement, fileName: string): Promise<number> {
+  const blob = await canvasToJpegBlob(canvas);
+  downloadBlob(blob, fileName);
+  return blob.size;
 }
 
 // --- Bản in khổ lớn 120×240 (lệnh CL 011 lần 3) ---------------------------
@@ -1030,35 +1050,45 @@ export interface PosterOptions {
   ten_ho?: string; cau_doi_trai?: string; cau_doi_phai?: string;
 }
 
-/** Chọn phương án xếp vừa đầu tiên theo thứ tự mục 5.3; không vừa thì ném lỗi rõ số liệu. */
-export function choosePosterOptions(members: Member[]): PosterLayoutOptions {
-  const m = measurePoster(members);
-  const row = m.alternatives.find((a) => a.key === m.chosenKey);
-  if (!row) {
+/** Chọn phương án xếp: ô ngang, chữ đời 1–4 to lên (posterChosenOptions). */
+export function choosePosterOptions(allMembers: Member[]): PosterLayoutOptions {
+  const members = membersForPrint(allMembers);
+  const chosen = posterChosenOptions(members);
+  if (!chosen) {
+    const m = measurePoster(members);
     const detail = m.alternatives
       .map((a) => `${a.label}: cần ${a.needWcm.toFixed(1)}cm/${a.haveWcm.toFixed(1)}cm`)
       .join('; ');
     throw new Error(`Phả đồ không vừa khổ 120×240 ở cỡ chữ tối thiểu (${detail}).`);
   }
-  return {
-    font: row.font,
-    foldDoi: row.foldDoi,
-    lineGapMm: row.foldDoi ? 20 : undefined,
-    stretch: true,
-  };
+  return chosen;
 }
 
 /** Dòng thông tin phương án in cho hộp thoại (không in lên tranh, CL lần 3 mục 3). */
-export function posterPlanInfo(members: Member[]): string {
+export function posterPlanInfo(allMembers: Member[]): string {
+  const members = membersForPrint(allMembers);
   const m = measurePoster(members);
   const row = m.alternatives.find((a) => a.key === m.chosenKey);
   const cm = (v: number) => v.toFixed(1).replace('.', ',');
   if (!row) return 'Xuất phả đồ trực quan • Chữ: không có phương án vừa khổ 120×240 ở cỡ chữ tối thiểu';
-  const family = POSTER_FONTS[row.font].family;
-  return `Xuất phả đồ trực quan • Chữ: ${family} • cây rộng ${cm(row.needWcm)}/${cm(row.haveWcm)} cm • cao dư ${cm(row.spareHcm)} cm`;
+  const chosen = posterChosenOptions(members);
+  const family = POSTER_FONTS[chosen?.font ?? row.font].family;
+  const early = chosen?.earlyTextScale && chosen.earlyTextScale > 1
+    ? ` • ô ngang, chữ đời 1–4 ×${String(chosen.earlyTextScale).replace('.', ',')}` : '';
+  return `Xuất phả đồ trực quan • Chữ: ${family}${early} • cây rộng ${cm(row.needWcm)}/${cm(row.haveWcm)} cm • cao dư ${cm(row.spareHcm)} cm`;
 }
 
-export async function renderPosterCanvas(members: Member[], opts?: PosterOptions) {
+/**
+ * Lệnh 032: VITE_KHUNG_IN_CO_SAN_CHU=1 khi public/images/print-frame.webp đã có
+ * sẵn chữ cuộn thư và câu đối (khung Gemini của bản họ Nguyễn Ô Cách). Khi đó
+ * app không vẽ tiêu đề và câu đối đè lên. Mặc định (trống) app tự vẽ như 017.
+ */
+function khungInCoSanChu(): boolean {
+  return KHUNG_IN_CO_SAN_CHU;
+}
+
+export async function renderPosterCanvas(allMembers: Member[], opts?: PosterOptions) {
+  const members = membersForPrint(allMembers);
   const PX = POSTER_MM.pxPerMm; // 4px/mm
   const W = POSTER_MM.w * PX; // 9600
   const H = POSTER_MM.h * PX; // 4800
@@ -1100,7 +1130,7 @@ export async function renderPosterCanvas(members: Member[], opts?: PosterOptions
   });
   if (frameImg) ctx.drawImage(frameImg, 0, 0, POSTER_MM.w, POSTER_MM.h);
 
-  drawPoster(ctx, layout, members, frameImg, new Date().toLocaleDateString('vi-VN'), opts);
+  drawPoster(ctx, layout, members, frameImg, new Date().toLocaleDateString('vi-VN'), { ...opts, khungCoSanChu: khungInCoSanChu() });
   return { canvas, label: 'Khổ lớn 120×240 (xếp theo cành, lệnh 011)' };
 }
 
@@ -1108,7 +1138,8 @@ export async function renderPosterCanvas(members: Member[], opts?: PosterOptions
 // Mỗi đời một hàng ngang trải khổ, line mỗi nhà một tầng riêng đỏ/xanh xen
 // kẽ, không chồng/đè ô/chữ. Phương án cỡ chữ chọn theo bảng bước 5 lệnh 012.
 
-export function chooseRowOptions(members: Member[]): RowLayoutOptions {
+export function chooseRowOptions(allMembers: Member[]): RowLayoutOptions {
+  const members = membersForPrint(allMembers);
   const m = measureRowPoster(members);
   if (!m.chosen) {
     const detail = m.rows
@@ -1120,7 +1151,8 @@ export function chooseRowOptions(members: Member[]): RowLayoutOptions {
 }
 
 /** Dòng thông tin trong hộp thoại in (không in lên tranh, lệnh 012 bước 6). */
-export function hardPrintPlanInfo(members: Member[]): string {
+export function hardPrintPlanInfo(allMembers: Member[]): string {
+  const members = membersForPrint(allMembers);
   const m = measureRowPoster(members);
   const row = m.rows.find((r) => r.key === m.chosenKey);
   const cm = (v: number) => v.toFixed(1).replace('.', ',');
@@ -1129,7 +1161,8 @@ export function hardPrintPlanInfo(members: Member[]): string {
   return `Xuất bản in gia phả • Chữ: ${family} • chữ nhỏ nhất: tên cao ${cm(row.minMainCap)}mm, dòng phụ cao ${cm(row.minSubCap)}mm • ${row.crossings} chỗ cắt line (khác màu)`;
 }
 
-export async function renderHardPrintCanvas(members: Member[], opts?: PosterOptions) {
+export async function renderHardPrintCanvas(allMembers: Member[], opts?: PosterOptions) {
+  const members = membersForPrint(allMembers);
   const PX = POSTER_MM.pxPerMm; // 4px/mm
   const W = POSTER_MM.w * PX; // 9600
   const H = POSTER_MM.h * PX; // 4800
@@ -1166,6 +1199,6 @@ export async function renderHardPrintCanvas(members: Member[], opts?: PosterOpti
     img.src = '/images/print-frame.webp';
   });
   if (frameImg) ctx.drawImage(frameImg, 0, 0, POSTER_MM.w, POSTER_MM.h);
-  drawRowPoster(ctx, layout, members, frameImg, new Date().toLocaleDateString('vi-VN'), opts);
+  drawRowPoster(ctx, layout, members, frameImg, new Date().toLocaleDateString('vi-VN'), { ...opts, khungCoSanChu: khungInCoSanChu() });
   return { canvas, label: 'Xuất bản in gia phả (hàng ngang, khổ 120×240)' };
 }
