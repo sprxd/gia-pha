@@ -47,13 +47,24 @@ const headers = rows[0];
 const errors = [];
 const warnings = [];
 
-if (headers.length !== EXPECTED_HEADERS.length || headers.some((h, i) => h !== EXPECTED_HEADERS[i])) {
-  errors.push(`Header CSV không khớp 23 cột chuẩn.`);
+// Chấp nhận file CSV cũ và các cột mở rộng (id_vo, biet_danh, noi_an_tang, link_ban_do)
+// ở đúng vị trí header; các cột mới không làm lệch dữ liệu cũ.
+const EXTRA_HEADERS = ['id_vo', 'biet_danh', 'noi_an_tang', 'link_ban_do', 'hien_thi_in'];
+const headerOk =
+  headers.length >= EXPECTED_HEADERS.length &&
+  EXPECTED_HEADERS.every((h) => headers.includes(h)) &&
+  headers.every((h) => EXPECTED_HEADERS.includes(h) || EXTRA_HEADERS.includes(h));
+if (!headerOk) {
+  errors.push('Header CSV không khớp bộ cột chuẩn hoặc có tên cột mở rộng không được hỗ trợ.');
 }
+const headerIndex = new Map(headers.map((h, i) => [h, i]));
 
 const members = rows.slice(1).map((r, idx) => {
   const obj = { _line: idx + 2 };
-  EXPECTED_HEADERS.forEach((h, i) => obj[h] = (r[i] ?? '').trim());
+  [...EXPECTED_HEADERS, ...EXTRA_HEADERS].forEach((h) => {
+    const i = headerIndex.get(h);
+    if (i !== undefined) obj[h] = (r[i] ?? '').trim();
+  });
   return obj;
 });
 
@@ -64,7 +75,7 @@ for (const m of members) {
   else byId.set(m.id, m);
 
   if (!m.ho_ten) errors.push(`Dòng ${m._line} (${m.id}): Thiếu ho_ten.`);
-  if (!['xuat_dinh', 'vo_dau', 'con_gai'].includes(m.vai_tro)) {
+  if (!['xuat_dinh', 'vo_dau', 'con_gai', 'chong_re'].includes(m.vai_tro)) {
     errors.push(`Dòng ${m._line} (${m.id}): vai_tro không hợp lệ "${m.vai_tro}".`);
   }
   if (!['Nam', 'Nu'].includes(m.gioi_tinh)) {
@@ -81,15 +92,27 @@ for (const m of members) {
 
 const childOrderSet = new Set();
 const wifeOrderSet = new Set();
+const sonInLawOrderSet = new Set();
 
 for (const m of members) {
   const doi = Number(m.doi);
-  if (m.vai_tro === 'vo_dau') {
+  if (m.vai_tro === 'chong_re') {
+    if (!m.id_vo || !byId.has(m.id_vo)) {
+      errors.push(`Dòng ${m._line} (${m.id}): chong_re thiếu hoặc sai id_vo "${m.id_vo ?? ''}".`);
+    } else {
+      const w = byId.get(m.id_vo);
+      if (w.vai_tro !== 'con_gai') errors.push(`Dòng ${m._line} (${m.id}): id_vo "${m.id_vo}" không phải con_gai.`);
+      if (Number(w.doi) !== doi) errors.push(`Dòng ${m._line} (${m.id}): Lệch đời con rể (${doi}) - vợ (${w.doi}).`);
+      const k = `${m.id_vo}::${m.thu_tu}`;
+      if (sonInLawOrderSet.has(k)) errors.push(`Dòng ${m._line} (${m.id}): Trùng thu_tu chồng (${m.thu_tu}) của vợ ${m.id_vo}.`);
+      sonInLawOrderSet.add(k);
+    }
+  } else if (m.vai_tro === 'vo_dau') {
     if (!m.id_chong || !byId.has(m.id_chong)) {
       errors.push(`Dòng ${m._line} (${m.id}): vo_dau thiếu hoặc sai id_chong "${m.id_chong}".`);
     } else {
       const h = byId.get(m.id_chong);
-      if (h.vai_tro !== 'xuat_dinh' && !(h.vai_tro === 'con_gai' && m.gioi_tinh === 'Nam')) errors.push(`Dòng ${m._line} (${m.id}): id_chong "${m.id_chong}" không phải suất đinh hoặc con gái (chồng của con gái).`);
+      if (h.vai_tro !== 'xuat_dinh') errors.push(`Dòng ${m._line} (${m.id}): id_chong "${m.id_chong}" không phải xuat_dinh.`);
       if (Number(h.doi) !== doi) errors.push(`Dòng ${m._line} (${m.id}): Lệch đời vợ (${doi}) - chồng (${h.doi}).`);
       const k = `${m.id_chong}::${m.thu_tu}`;
       if (wifeOrderSet.has(k)) errors.push(`Dòng ${m._line} (${m.id}): Trùng thu_tu vợ (${m.thu_tu}) của chồng ${m.id_chong}.`);
